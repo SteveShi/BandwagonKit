@@ -1,112 +1,165 @@
+import AppKit
 import SwiftUI
 import BandwagonCore
 
 public struct SidebarView: View {
     public let accountStore: AccountStore
-    @Binding public var activeManager: VPSManager?
-    @State private var showAddSheet = false
+    public let managers: [UUID: VPSManager]
+    public let onSelectAccount: (VPSAccount?) -> Void
+    public let onEditAccount: (VPSAccount) -> Void
+    public let onDeleteAccount: (VPSAccount) -> Void
+
+    @AppStorage("preferredTerminal") private var preferredTerminal: String = TerminalAppType.terminal.rawValue
     @State private var accountToDelete: VPSAccount?
-    @State private var showDeleteConfirmation = false
 
-    public init(accountStore: AccountStore, activeManager: Binding<VPSManager?>) {
-        self.accountStore = accountStore
-        self._activeManager = activeManager
-    }
-
-    public var body: some View {
-        List(selection: Binding(
+    private var selectionBinding: Binding<UUID?> {
+        Binding(
             get: { accountStore.selectedAccountID },
             set: { newID in
                 accountStore.selectedAccountID = newID
-                updateActiveManager()
+                onSelectAccount(accountStore.accounts.first(where: { $0.id == newID }))
             }
-        )) {
-            Section("Servers") {
-                if accountStore.accounts.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("No Servers Added")
-                            .font(.headline)
-                        Text("Click the + button to add your BandwagonHost VPS using VEID and API Key.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 8)
-                } else {
+        )
+    }
+
+    private var deleteAlertBinding: Binding<Bool> {
+        Binding(
+            get: { accountToDelete != nil },
+            set: { isPresented in
+                if !isPresented {
+                    accountToDelete = nil
+                }
+            }
+        )
+    }
+
+    public init(
+        accountStore: AccountStore,
+        managers: [UUID: VPSManager],
+        onSelectAccount: @escaping (VPSAccount?) -> Void,
+        onEditAccount: @escaping (VPSAccount) -> Void,
+        onDeleteAccount: @escaping (VPSAccount) -> Void
+    ) {
+        self.accountStore = accountStore
+        self.managers = managers
+        self.onSelectAccount = onSelectAccount
+        self.onEditAccount = onEditAccount
+        self.onDeleteAccount = onDeleteAccount
+    }
+
+    public var body: some View {
+        List(selection: selectionBinding) {
+            if !accountStore.accounts.isEmpty {
+                Section("Servers") {
                     ForEach(accountStore.accounts) { account in
                         NavigationLink(value: account.id) {
-                            HStack(spacing: 10) {
-                                Circle()
-                                    .fill(activeManager?.id == account.id && activeManager?.isRunning == true ? Color.green : Color.secondary)
-                                    .frame(width: 8, height: 8)
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(account.name)
-                                        .font(.body)
-                                        .fontWeight(.medium)
-
-                                    Text("VEID: \(account.veid)")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
+                            SidebarServerRow(account: account, manager: managers[account.id])
                         }
                         .contextMenu {
-                            Button(role: .destructive) {
-                                accountToDelete = account
-                                showDeleteConfirmation = true
-                            } label: {
-                                Label("Delete Server", systemImage: "trash")
-                            }
+                            serverContextMenu(for: account)
                         }
                     }
                 }
             }
         }
         .listStyle(.sidebar)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    showAddSheet = true
-                } label: {
-                    Label("Add VPS", systemImage: "plus")
-                }
-            }
-        }
-        .sheet(isPresented: $showAddSheet, onDismiss: {
-            updateActiveManager()
-        }) {
-            AddVPSView(accountStore: accountStore)
-        }
-        .confirmationDialog(
-            "Delete Server",
-            isPresented: $showDeleteConfirmation,
-            titleVisibility: .visible
-        ) {
+        .alert(
+            "Delete Server?",
+            isPresented: deleteAlertBinding,
+            presenting: accountToDelete
+        ) { account in
             Button("Delete", role: .destructive) {
-                if let acc = accountToDelete {
-                    accountStore.deleteAccount(id: acc.id)
-                    updateActiveManager()
-                }
+                onDeleteAccount(account)
+                accountToDelete = nil
             }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Are you sure you want to remove this server? Credentials will be removed from Keychain.")
-        }
-        .onAppear {
-            updateActiveManager()
+            Button("Cancel", role: .cancel) {
+                accountToDelete = nil
+            }
+        } message: { account in
+            Text("Remove \"\(account.name)\"? Its API key will be deleted from Keychain.")
         }
     }
 
-    private func updateActiveManager() {
-        guard let current = accountStore.selectedAccount else {
-            activeManager = nil
-            return
+    @ViewBuilder
+    private func serverContextMenu(for account: VPSAccount) -> some View {
+        let manager = managers[account.id]
+        let hasIP = (manager?.ipAddress ?? "—") != "—"
+
+        Button("Open SSH") {
+            guard let manager, hasIP else { return }
+            let terminal = TerminalAppType(rawValue: preferredTerminal) ?? .terminal
+            TerminalLauncher.shared.launchSSH(
+                host: manager.ipAddress,
+                port: manager.sshPort,
+                user: "root",
+                terminal: terminal
+            )
+        }
+        .disabled(!hasIP)
+
+        Button("Copy IP Address") {
+            guard let manager, hasIP else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(manager.ipAddress, forType: .string)
+        }
+        .disabled(!hasIP)
+
+        Button("Edit Server…") {
+            onEditAccount(account)
         }
 
-        if activeManager?.id != current.id {
-            if let apiKey = accountStore.getApiKey(for: current.veid) {
-                activeManager = VPSManager(account: current, apiKey: apiKey)
+        Divider()
+
+        Button("Delete Server…", role: .destructive) {
+            accountToDelete = account
+        }
+    }
+}
+
+private struct SidebarServerRow: View {
+    @AppStorage("appLanguage") private var appLanguageRaw: String = AppLanguage.system.rawValue
+    let account: VPSAccount
+    let manager: VPSManager?
+
+    private var currentLanguage: AppLanguage {
+        AppLanguage(rawValue: appLanguageRaw) ?? .system
+    }
+
+    private var indicatorColor: Color {
+        guard let manager, manager.hasLoadedLiveInfo else {
+            return Color.secondary.opacity(0.35)
+        }
+        if manager.serviceInfo?.suspended == true {
+            return .orange
+        }
+        return manager.isRunning ? .green : .red
+    }
+
+    private var subtitleText: String {
+        if let ip = manager?.ipAddress, ip != "—" {
+            return ip
+        }
+        return currentLanguage.localizedFormat("VEID %@", account.veid)
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Circle()
+                .fill(indicatorColor)
+                .frame(width: 8, height: 8)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(account.name)
+                    .font(.body.weight(.medium))
+                    .lineLimit(1)
+
+                Text(subtitleText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
             }
         }
+        .padding(.vertical, 2)
     }
 }

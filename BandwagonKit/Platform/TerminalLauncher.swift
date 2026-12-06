@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import BandwagonCore
 
 /// 支持的外部终端类型
 public enum TerminalAppType: String, CaseIterable, Identifiable, Codable, Sendable {
@@ -46,11 +47,13 @@ public final class TerminalLauncher {
     ///   - port: SSH 端口（默认 22）
     ///   - user: 用户名（默认 root）
     ///   - terminal: 选用的终端类型
+    ///   - customCommandTemplate: 可选的自定义命令模板（为空时读取 UserDefaults）
     public func launchSSH(
         host: String,
         port: Int = 22,
         user: String = "root",
-        terminal: TerminalAppType = .terminal
+        terminal: TerminalAppType = .terminal,
+        customCommandTemplate: String? = nil
     ) {
         let sshCommand = "ssh -p \(port) \(user)@\(host)"
 
@@ -64,7 +67,17 @@ public final class TerminalLauncher {
         case .macSSH:
             launchMacSSH(host: host, port: port, user: user)
         case .custom:
-            launchTerminalApp(command: sshCommand)
+            let template = customCommandTemplate ?? UserDefaults.standard.string(forKey: "customTerminalCommand") ?? ""
+            if let command = CustomTerminalCommandBuilder.buildCommand(
+                template: template,
+                host: host,
+                port: port,
+                user: user
+            ) {
+                launchCustomCommand(command, host: host, port: port, user: user)
+            } else {
+                launchTerminalApp(command: sshCommand)
+            }
         }
     }
 
@@ -128,6 +141,25 @@ public final class TerminalLauncher {
         }
         // 如果未注册 scheme，回退到终端
         launchTerminalApp(command: "ssh -p \(port) \(user)@\(host)")
+    }
+
+    private func launchCustomCommand(_ command: String, host: String, port: Int, user: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = ["-c", command]
+
+        var env = ProcessInfo.processInfo.environment
+        env["BWG_SSH_HOST"] = host
+        env["BWG_SSH_PORT"] = String(port)
+        env["BWG_SSH_USER"] = user
+        process.environment = env
+
+        do {
+            try process.run()
+        } catch {
+            print("Custom terminal execution error: \(error)")
+            launchTerminalApp(command: "ssh -p \(port) \(user)@\(host)")
+        }
     }
 
     private func runAppleScript(_ script: String) {

@@ -94,4 +94,88 @@ struct BandwagonCoreTests {
         #expect(manager.bandwidthUsageDescription == "974.03 / 2000 GB")
         #expect(manager.bandwidthUsagePercentage > 0.48 && manager.bandwidthUsagePercentage < 0.49)
     }
+
+    @Test("VPSManager updateAccount preserves cached metrics and updates properties")
+    func testVPSManagerUpdateAccountPreservesMetrics() {
+        let initial = VPSAccount(name: "Old Name", veid: "1001", customSSHPort: 22)
+        let manager = VPSManager(account: initial, apiKey: "key_old")
+        manager.liveInfo = BWGLiveServiceInfo(error: 0, vmType: "kvm", veStatus: "Running")
+        manager.serviceInfo = BWGServiceInfo(error: 0, hostname: "host.example", nodeLocation: "US, LA", ipAddresses: ["1.2.3.4"])
+
+        var updated = initial
+        updated.name = "New Name"
+        updated.customSSHPort = 28822
+        manager.updateAccount(updated, apiKey: "key_new")
+
+        #expect(manager.account.name == "New Name")
+        #expect(manager.sshPort == 28822)
+        #expect(manager.hasLoadedLiveInfo == true)
+        #expect(manager.isRunning == true)
+        #expect(manager.ipAddress == "1.2.3.4")
+    }
+
+    @Test("VPSManager clearFeedback resets structured feedback and legacy messages")
+    func testVPSManagerClearFeedback() {
+        let account = VPSAccount(name: "Node", veid: "1002")
+        let manager = VPSManager(account: account, apiKey: "key")
+        manager.errorMessage = "Some error"
+        manager.actionFeedbackMessage = "Some message"
+        manager.lastFeedback = VPSActionFeedback(action: .restart, isError: false, detail: nil)
+
+        manager.clearFeedback()
+
+        #expect(manager.errorMessage == nil)
+        #expect(manager.actionFeedbackMessage == nil)
+        #expect(manager.lastFeedback == nil)
+    }
+
+    @Test("CustomTerminalCommandBuilder returns nil for blank template")
+    func testCustomTerminalBlankTemplate() {
+        #expect(CustomTerminalCommandBuilder.buildCommand(template: "   \n ", host: "1.2.3.4", port: 22, user: "root") == nil)
+    }
+
+    @Test("CustomTerminalCommandBuilder quotes shell metacharacters")
+    func testCustomTerminalShellQuoting() {
+        let cmd = CustomTerminalCommandBuilder.buildCommand(
+            template: "wezterm start -- ssh -p {port} {user}@{host}",
+            host: "1.2.3.4;rm -rf /",
+            port: 29812,
+            user: "o'malley"
+        )
+        #expect(cmd == "wezterm start -- ssh -p '29812' 'o'\\''malley'@'1.2.3.4;rm -rf /'")
+    }
+
+    @Test("CustomTerminalCommandBuilder generates suggested template from app URL")
+    func testCustomTerminalSuggestedTemplate() {
+        let url = URL(fileURLWithPath: "/Applications/Alacritty.app")
+        #expect(CustomTerminalCommandBuilder.suggestedTemplate(forApplicationURL: url) == "open -a \"Alacritty\" --args ssh -p {port} {user}@{host}")
+    }
+
+    @Test("CustomTerminalCommandBuilder performs single-pass token replacement")
+    func testCustomTerminalSinglePassReplacement() {
+        let cmd = CustomTerminalCommandBuilder.buildCommand(
+            template: "ssh -p {port} {user}@{host}",
+            host: "{user}.example.com",
+            port: 22,
+            user: "alice"
+        )
+        #expect(cmd == "ssh -p '22' 'alice'@'{user}.example.com'")
+    }
+
+    @Test("CustomTerminalCommandBuilder escapes shell expansion characters in app name")
+    func testCustomTerminalEscapesAppName() {
+        let url = URL(fileURLWithPath: "/Applications/Term`$(id)`.app")
+        #expect(CustomTerminalCommandBuilder.suggestedTemplate(forApplicationURL: url) == "open -a \"Term\\`\\$(id)\\`\" --args ssh -p {port} {user}@{host}")
+    }
+
+    @Test("VPSManager ignores CancellationError during refresh")
+    func testVPSManagerIgnoresCancellation() {
+        let account = VPSAccount(name: "Node", veid: "1003")
+        let manager = VPSManager(account: account, apiKey: "key")
+        #expect(VPSManager.isCancellationError(CancellationError()) == true)
+        #expect(VPSManager.isCancellationError(URLError(.cancelled)) == true)
+        #expect(VPSManager.isCancellationError(BWGError.networkError("cancelled")) == true)
+        #expect(VPSManager.isCancellationError(BWGError.invalidCredentials) == false)
+        _ = manager
+    }
 }

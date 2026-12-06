@@ -1,147 +1,218 @@
 import SwiftUI
+import BandwagonAPI
 import BandwagonCore
 
 public struct SnapshotsView: View {
     public let manager: VPSManager
+
+    @State private var isLoadingSnapshots = false
     @State private var showCreateSheet = false
     @State private var snapshotDescription = ""
-    @State private var snapshotToRestore: String?
-    @State private var showRestoreConfirmation = false
+    @State private var snapshotToRestore: BWGSnapshotItem?
+    @State private var snapshotToDelete: BWGSnapshotItem?
+
+    private var restoreAlertBinding: Binding<Bool> {
+        Binding(
+            get: { snapshotToRestore != nil },
+            set: { if !$0 { snapshotToRestore = nil } }
+        )
+    }
+
+    private var deleteAlertBinding: Binding<Bool> {
+        Binding(
+            get: { snapshotToDelete != nil },
+            set: { if !$0 { snapshotToDelete = nil } }
+        )
+    }
 
     public init(manager: VPSManager) {
         self.manager = manager
     }
 
     public var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                // Header
-                HStack {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Snapshots")
-                            .font(.system(.title, design: .rounded, weight: .bold))
-                        Text("Manage backups and point-in-time images of your VPS disk.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
+        VStack(spacing: 0) {
+            HStack {
+                Text("\(manager.snapshots.count) snapshots")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
 
-                    Spacer()
+                Spacer()
 
+                if !manager.snapshots.isEmpty {
                     Button {
                         showCreateSheet = true
                     } label: {
-                        Label("Create Snapshot", systemImage: "camera.fill")
+                        Label("Create Snapshot…", systemImage: "camera")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(manager.isPerformingAction)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+
+            Divider()
+
+            if isLoadingSnapshots && manager.snapshots.isEmpty {
+                ProgressView("Loading snapshots…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if manager.snapshots.isEmpty {
+                ContentUnavailableView {
+                    Label("No Snapshots", systemImage: "camera")
+                } description: {
+                    Text("Create a snapshot to back up your server disk state.")
+                } actions: {
+                    Button("Create Snapshot…") {
+                        showCreateSheet = true
                     }
                     .buttonStyle(.borderedProminent)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                Table(manager.snapshots) {
+                    TableColumn("Snapshot") { item in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.fileName)
+                                .font(.body.monospaced())
+                                .textSelection(.enabled)
 
-                if manager.snapshots.isEmpty {
-                    GlassCard {
-                        VStack(spacing: 12) {
-                            Image(systemName: "camera.badge.ellipsis")
-                                .font(.system(size: 36))
-                                .foregroundStyle(.secondary)
-                            Text("No snapshots available")
-                                .font(.headline)
-                            Text("Create a snapshot to backup your entire server disk state.")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 32)
-                    }
-                } else {
-                    ForEach(manager.snapshots) { item in
-                        GlassCard {
-                            HStack(alignment: .center) {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text(item.fileName)
-                                        .font(.headline)
-
-                                    HStack(spacing: 12) {
-                                        if let size = item.size {
-                                            Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        if let os = item.os {
-                                            Text(os)
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        if let desc = item.description, !desc.isEmpty {
-                                            Text(desc)
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
-                                }
-
-                                Spacer()
-
-                                HStack(spacing: 12) {
-                                    Button {
-                                        snapshotToRestore = item.fileName
-                                        showRestoreConfirmation = true
-                                    } label: {
-                                        Text("Restore")
-                                    }
-                                    .buttonStyle(.bordered)
-
-                                    Button(role: .destructive) {
-                                        Task { await manager.deleteSnapshot(key: item.fileName) }
-                                    } label: {
-                                        Image(systemName: "trash")
-                                    }
-                                    .buttonStyle(.bordered)
-                                }
+                            if let desc = item.description, !desc.isEmpty {
+                                Text(desc)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
                         }
+                        .padding(.vertical, 2)
                     }
+
+                    TableColumn("OS") { item in
+                        Text(item.os ?? "—")
+                            .foregroundStyle(.secondary)
+                    }
+                    .width(min: 110, ideal: 150)
+
+                    TableColumn("Size") { item in
+                        if let size = item.size {
+                            Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("—")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .width(min: 80, ideal: 100)
+
+                    TableColumn("Actions") { item in
+                        HStack(spacing: 8) {
+                            Button("Restore…") {
+                                snapshotToRestore = item
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(manager.isPerformingAction)
+
+                            Button(role: .destructive) {
+                                snapshotToDelete = item
+                            } label: {
+                                Image(systemName: "trash")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(manager.isPerformingAction)
+                            .help("Delete Snapshot")
+                        }
+                    }
+                    .width(min: 130, ideal: 145)
                 }
             }
-            .padding(24)
         }
-        .task {
+        .task(id: manager.id) {
+            snapshotToRestore = nil
+            snapshotToDelete = nil
+            isLoadingSnapshots = true
             await manager.loadSnapshots()
+            isLoadingSnapshots = false
         }
-        .sheet(isPresented: $showCreateSheet) {
-            VStack(spacing: 18) {
-                Text("Create Snapshot")
-                    .font(.headline)
-
-                TextField("Description (Optional)", text: $snapshotDescription)
-                    .textFieldStyle(.roundedBorder)
-
-                HStack {
-                    Button("Cancel") {
-                        showCreateSheet = false
-                    }
-                    Spacer()
-                    Button("Create") {
-                        let desc = snapshotDescription
-                        showCreateSheet = false
-                        Task { await manager.createSnapshot(description: desc) }
-                    }
-                    .buttonStyle(.borderedProminent)
+        .sheet(isPresented: $showCreateSheet, onDismiss: {
+            snapshotDescription = ""
+        }) {
+            CreateSnapshotSheet(
+                descriptionText: $snapshotDescription,
+                onCreate: { desc in
+                    Task { await manager.createSnapshot(description: desc) }
                 }
-            }
-            .padding(24)
-            .frame(width: 380)
+            )
         }
-        .confirmationDialog(
-            "Restore Snapshot",
-            isPresented: $showRestoreConfirmation,
-            titleVisibility: .visible
-        ) {
+        .alert(
+            "Restore Snapshot?",
+            isPresented: restoreAlertBinding,
+            presenting: snapshotToRestore
+        ) { item in
             Button("Restore", role: .destructive) {
-                if let key = snapshotToRestore {
-                    Task { await manager.restoreSnapshot(key: key) }
+                Task { await manager.restoreSnapshot(key: item.fileName) }
+                snapshotToRestore = nil
+            }
+            Button("Cancel", role: .cancel) {
+                snapshotToRestore = nil
+            }
+        } message: { item in
+            Text("Restoring \"\(item.fileName)\" will overwrite the current VPS disk. Proceed?")
+        }
+        .alert(
+            "Delete Snapshot?",
+            isPresented: deleteAlertBinding,
+            presenting: snapshotToDelete
+        ) { item in
+            Button("Delete", role: .destructive) {
+                Task { await manager.deleteSnapshot(key: item.fileName) }
+                snapshotToDelete = nil
+            }
+            Button("Cancel", role: .cancel) {
+                snapshotToDelete = nil
+            }
+        } message: { item in
+            Text("Delete snapshot \"\(item.fileName)\"? This action cannot be undone.")
+        }
+    }
+}
+
+private struct CreateSnapshotSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Binding var descriptionText: String
+    let onCreate: (String?) -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Form {
+                Section("Create Snapshot") {
+                    TextField("Description", text: $descriptionText, prompt: Text("Optional"))
                 }
             }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Restoring a snapshot will overwrite the current VPS disk. Proceed?")
+            .formStyle(.grouped)
+
+            Divider()
+
+            HStack {
+                Button("Cancel") {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Spacer()
+
+                Button("Create") {
+                    let trimmed = descriptionText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    dismiss()
+                    onCreate(trimmed.isEmpty ? nil : trimmed)
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
         }
+        .frame(width: 400, height: 180)
     }
 }

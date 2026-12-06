@@ -3,156 +3,137 @@ import BandwagonCore
 
 public struct SystemView: View {
     public let manager: VPSManager
+
     @State private var newHostname = ""
     @State private var newPTR = ""
     @State private var selectedOS = ""
-    @State private var showReinstallConfirmation = false
-    @State private var showPasswordResetConfirmation = false
+    @State private var isLoadingTemplates = false
+    @State private var showReinstallAlert = false
+    @State private var showPasswordResetAlert = false
+
+    private var trimmedHostname: String {
+        newHostname.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var trimmedPTR: String {
+        newPTR.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     public init(manager: VPSManager) {
         self.manager = manager
     }
 
     public var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("System")
-                        .font(.system(.title, design: .rounded, weight: .bold))
-                    Text("Configure server hostname, PTR records, root credentials, and operating system.")
-                        .font(.subheadline)
+        Form {
+            Section("Identity") {
+                LabeledContent("Hostname") {
+                    HStack(spacing: 8) {
+                        TextField("", text: $newHostname, prompt: Text(manager.hostname))
+                            .labelsHidden()
+
+                        Button("Save") {
+                            Task { await manager.setHostname(trimmedHostname) }
+                        }
+                        .disabled(trimmedHostname.isEmpty || manager.isPerformingAction)
+                    }
+                }
+
+                LabeledContent("PTR Record") {
+                    HStack(spacing: 8) {
+                        TextField("", text: $newPTR, prompt: Text("ptr.yourdomain.com"))
+                            .labelsHidden()
+
+                        Button("Save") {
+                            guard let ip = manager.serviceInfo?.primaryIP else { return }
+                            Task { await manager.setPTR(ip: ip, ptr: trimmedPTR) }
+                        }
+                        .disabled(trimmedPTR.isEmpty || manager.serviceInfo?.primaryIP == nil || manager.isPerformingAction)
+                    }
+                }
+            }
+
+            Section {
+                if let templates = manager.availableOS?.templates, !templates.isEmpty {
+                    Picker("OS Template", selection: $selectedOS) {
+                        ForEach(templates, id: \.self) { template in
+                            Text(template).tag(template)
+                        }
+                    }
+
+                    HStack {
+                        Spacer()
+                        Button("Reinstall OS…", role: .destructive) {
+                            showReinstallAlert = true
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.red)
+                        .disabled(selectedOS.isEmpty || manager.isPerformingAction)
+                    }
+                } else if isLoadingTemplates {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Loading OS templates…")
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text("No OS templates available.")
                         .foregroundStyle(.secondary)
                 }
+            } header: {
+                Text("Operating System")
+            } footer: {
+                Text("Reinstalling the operating system erases all current data on the disk.")
+            }
 
-                // Hostname Card
-                GlassCard {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Set Hostname")
-                            .font(.headline)
-
-                        HStack(spacing: 12) {
-                            TextField(manager.hostname, text: $newHostname)
-                                .textFieldStyle(.roundedBorder)
-
-                            Button("Save") {
-                                guard !newHostname.isEmpty else { return }
-                                Task { await manager.setHostname(newHostname) }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(newHostname.isEmpty)
-                        }
-                    }
-                }
-
-                // PTR Record Card
-                GlassCard {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Set PTR Record")
-                            .font(.headline)
-
-                        HStack(spacing: 12) {
-                            TextField("ptr.yourdomain.com", text: $newPTR)
-                                .textFieldStyle(.roundedBorder)
-
-                            Button("Save") {
-                                guard !newPTR.isEmpty, let ip = manager.serviceInfo?.primaryIP else { return }
-                                Task { await manager.setPTR(ip: ip, ptr: newPTR) }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(newPTR.isEmpty)
-                        }
-                    }
-                }
-
-                // Reset Root Password
-                GlassCard {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Reset Root Password")
-                                .font(.headline)
-                            Text("Generate a new root password and reboot the VPS.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-
-                        Spacer()
-
-                        Button(role: .destructive) {
-                            showPasswordResetConfirmation = true
-                        } label: {
-                            Text("Reset")
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                }
-
-                // Reinstall OS
-                GlassCard {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Reinstall OS")
-                            .font(.headline)
-
-                        Text("Select a clean operating system template to reinstall.")
+            Section("Credentials") {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Root Password")
+                        Text("Generate a new root password and reboot the VPS.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-
-                        if let templates = manager.availableOS?.templates, !templates.isEmpty {
-                            HStack(spacing: 12) {
-                                Picker("", selection: $selectedOS) {
-                                    ForEach(templates, id: \.self) { tmpl in
-                                        Text(tmpl).tag(tmpl)
-                                    }
-                                }
-                                .labelsHidden()
-
-                                Button(role: .destructive) {
-                                    showReinstallConfirmation = true
-                                } label: {
-                                    Text("Reinstall OS")
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .tint(.red)
-                                .disabled(selectedOS.isEmpty)
-                            }
-                        } else {
-                            Text("Loading templates…")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
                     }
+
+                    Spacer()
+
+                    Button("Reset Password…", role: .destructive) {
+                        showPasswordResetAlert = true
+                    }
+                    .disabled(manager.isPerformingAction)
                 }
             }
-            .padding(24)
         }
-        .task {
+        .formStyle(.grouped)
+        .task(id: manager.id) {
+            newHostname = ""
+            newPTR = ""
+            selectedOS = ""
+            isLoadingTemplates = true
             await manager.loadAvailableOS()
-            if let first = manager.availableOS?.templates?.first {
+            if let installed = manager.availableOS?.installed,
+               manager.availableOS?.templates?.contains(installed) == true {
+                selectedOS = installed
+            } else if let first = manager.availableOS?.templates?.first {
                 selectedOS = first
             }
+            isLoadingTemplates = false
         }
-        .confirmationDialog(
-            "Reinstall OS",
-            isPresented: $showReinstallConfirmation,
-            titleVisibility: .visible
-        ) {
+        .alert("Reinstall Operating System?", isPresented: $showReinstallAlert) {
             Button("Reinstall OS", role: .destructive) {
                 Task { await manager.reinstallOS(to: selectedOS) }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Reinstalling the OS will erase all current data on the disk. Proceed?")
+            Text("Reinstalling \"\(selectedOS)\" will erase all current data on the disk. Proceed?")
         }
-        .confirmationDialog(
-            "Reset Root Password",
-            isPresented: $showPasswordResetConfirmation,
-            titleVisibility: .visible
-        ) {
+        .alert("Reset Root Password?", isPresented: $showPasswordResetAlert) {
             Button("Reset Password", role: .destructive) {
                 Task { await manager.resetRootPassword() }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This will change your root password and restart the VPS.")
+            Text("This will generate a new root password and restart the VPS.")
         }
     }
 }

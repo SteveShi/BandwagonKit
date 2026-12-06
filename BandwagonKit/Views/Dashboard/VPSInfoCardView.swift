@@ -1,119 +1,121 @@
+import AppKit
 import SwiftUI
 import BandwagonCore
 
 public struct VPSInfoCardView: View {
     public let manager: VPSManager
+
     @State private var hasCopiedIP = false
-    @AppStorage("preferredTerminal") private var preferredTerminal: String = TerminalAppType.terminal.rawValue
+    @State private var copyResetTask: Task<Void, Never>?
 
     public init(manager: VPSManager) {
         self.manager = manager
     }
 
     public var body: some View {
-        GlassCard {
-            VStack(alignment: .leading, spacing: 16) {
-                // Header with actions
-                HStack {
-                    Text("Server Details")
-                        .font(.headline)
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Server Specifications")
+                .font(.headline)
+                .padding(.horizontal, 4)
 
-                    Spacer()
-
-                    // Quick SSH launcher
-                    Menu {
-                        ForEach(TerminalAppType.allCases) { terminal in
-                            Button {
-                                preferredTerminal = terminal.rawValue
-                                launchSSH(with: terminal)
-                            } label: {
-                                HStack {
-                                    Text(terminal.rawValue)
-                                    if preferredTerminal == terminal.rawValue {
-                                        Image(systemName: "checkmark")
-                                    }
-                                }
-                            }
-                        }
-                    } label: {
-                        Label("Open SSH", systemImage: "terminal.fill")
-                    } primaryAction: {
-                        let current = TerminalAppType(rawValue: preferredTerminal) ?? .terminal
-                        launchSSH(with: current)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.regular)
-                }
-
-                Divider()
-
-                // Key-Value Grid
-                Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 12) {
-                    GridRow {
-                        infoLabel("IP Address")
+            MetricTile(cornerRadius: 10) {
+                VStack(spacing: 10) {
+                    SpecRow("IP Address") {
                         HStack(spacing: 8) {
                             Text(manager.ipAddress)
-                                .font(.system(.body, design: .monospaced))
-                                .fontWeight(.medium)
+                                .font(.body.monospaced())
+                                .textSelection(.enabled)
 
-                            Button {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(manager.ipAddress, forType: .string)
-                                hasCopiedIP = true
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                                    hasCopiedIP = false
+                            if manager.ipAddress != "—" {
+                                Button(action: copyIP) {
+                                    Image(systemName: hasCopiedIP ? "checkmark.circle.fill" : "doc.on.doc")
+                                        .foregroundStyle(hasCopiedIP ? Color.green : Color.secondary)
                                 }
-                            } label: {
-                                Image(systemName: hasCopiedIP ? "checkmark.circle.fill" : "doc.on.doc")
-                                    .foregroundStyle(hasCopiedIP ? .green : .secondary)
+                                .buttonStyle(.plain)
+                                .help(hasCopiedIP ? "Copied" : "Copy IP Address")
                             }
-                            .buttonStyle(.plain)
-                            .help(hasCopiedIP ? "Copied" : "Copy IP")
                         }
                     }
 
-                    GridRow {
-                        infoLabel("Location")
+                    Divider()
+
+                    SpecRow("Location") {
                         Text(manager.nodeLocation)
-                            .font(.body)
+                            .textSelection(.enabled)
                     }
 
-                    GridRow {
-                        infoLabel("Operating System")
+                    Divider()
+
+                    SpecRow("Operating System") {
                         Text(manager.osName)
-                            .font(.body)
+                            .textSelection(.enabled)
                     }
 
-                    GridRow {
-                        infoLabel("Hostname")
+                    Divider()
+
+                    SpecRow("Hostname") {
                         Text(manager.hostname)
-                            .font(.body)
+                            .font(.body.monospaced())
+                            .textSelection(.enabled)
                     }
 
-                    GridRow {
-                        infoLabel("SSH Port")
-                        Text("\(manager.sshPort)")
-                            .font(.system(.body, design: .monospaced))
+                    Divider()
+
+                    SpecRow("SSH Port") {
+                        Text(String(manager.sshPort))
+                            .font(.body.monospaced())
+                            .textSelection(.enabled)
+                    }
+
+                    if let plan = manager.serviceInfo?.plan, !plan.isEmpty {
+                        Divider()
+
+                        SpecRow("Plan") {
+                            Text(plan)
+                                .font(.body.monospaced())
+                                .textSelection(.enabled)
+                        }
                     }
                 }
+            }
+            .onChange(of: manager.id) { _, _ in
+                copyResetTask?.cancel()
+                hasCopiedIP = false
             }
         }
     }
 
-    private func infoLabel(_ key: LocalizedStringKey) -> some View {
-        Text(key)
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .frame(width: 140, alignment: .leading)
+    private func copyIP() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(manager.ipAddress, forType: .string)
+        hasCopiedIP = true
+        copyResetTask?.cancel()
+        copyResetTask = Task {
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            hasCopiedIP = false
+        }
+    }
+}
+
+private struct SpecRow<Value: View>: View {
+    let titleKey: LocalizedStringKey
+    let value: Value
+
+    init(_ titleKey: LocalizedStringKey, @ViewBuilder value: () -> Value) {
+        self.titleKey = titleKey
+        self.value = value()
     }
 
-    private func launchSSH(with terminal: TerminalAppType) {
-        guard manager.ipAddress != "—" else { return }
-        TerminalLauncher.shared.launchSSH(
-            host: manager.ipAddress,
-            port: manager.sshPort,
-            user: "root",
-            terminal: terminal
-        )
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 16) {
+            Text(titleKey)
+                .foregroundStyle(.secondary)
+
+            Spacer(minLength: 16)
+
+            value
+                .multilineTextAlignment(.trailing)
+        }
     }
 }

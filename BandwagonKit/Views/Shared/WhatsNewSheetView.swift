@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 public struct WhatsNewFeatureItem: Identifiable, Sendable {
@@ -17,13 +18,18 @@ public struct WhatsNewFeatureItem: Identifiable, Sendable {
 
 public struct WhatsNewSheetView: View {
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("appLanguage") private var appLanguageRaw: String = AppLanguage.system.rawValue
+
+    private var currentLanguage: AppLanguage {
+        AppLanguage(rawValue: appLanguageRaw) ?? .system
+    }
 
     private let features: [WhatsNewFeatureItem] = [
         WhatsNewFeatureItem(
-            icon: "sparkles",
-            iconColor: .cyan,
-            titleKey: "Liquid Glass UI",
-            descriptionKey: "Crafted specifically for macOS 26 Tahoe with depth, translucency, and fluid interactions."
+            icon: "macwindow",
+            iconColor: .accentColor,
+            titleKey: "Native macOS Workspace",
+            descriptionKey: "Unified toolbar navigation, clean grouped panels, and adaptive light and dark themes."
         ),
         WhatsNewFeatureItem(
             icon: "server.rack",
@@ -32,43 +38,49 @@ public struct WhatsNewSheetView: View {
             descriptionKey: "Monitor multiple BandwagonHost servers with real-time status and usage gauges."
         ),
         WhatsNewFeatureItem(
-            icon: "terminal.fill",
+            icon: "terminal",
             iconColor: .green,
             titleKey: "One-Click SSH",
-            descriptionKey: "Seamlessly launch your favorite terminal: Terminal.app, iTerm2, Ghostty, or MacSSH."
+            descriptionKey: "Launch Terminal.app, iTerm2, Ghostty, MacSSH, or your own custom terminal command."
         )
     ]
+
+    private var versionLabel: String {
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
+        return currentLanguage.localizedFormat("Version %@ (%@)", short, build)
+    }
 
     public init() {}
 
     public var body: some View {
-        VStack(spacing: 28) {
-            // Header
+        VStack(spacing: 24) {
             VStack(spacing: 8) {
-                Image(systemName: "server.rack")
-                    .font(.system(size: 48, weight: .bold))
-                    .foregroundStyle(.linearGradient(colors: [.blue, .cyan], startPoint: .topLeading, endPoint: .bottomTrailing))
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 64, height: 64)
                     .padding(.bottom, 4)
 
                 Text("What's New in BandwagonKit")
-                    .font(.system(size: 24, weight: .bold, design: .rounded))
+                    .font(.title2.weight(.semibold))
 
-                Text("Version 1.0 (Tahoe Edition)")
+                Text(versionLabel)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+                    .monospacedDigit()
             }
-            .padding(.top, 12)
+            .padding(.top, 8)
 
-            // Features list
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 18) {
                 ForEach(features) { feature in
-                    HStack(alignment: .top, spacing: 16) {
+                    HStack(alignment: .top, spacing: 14) {
                         Image(systemName: feature.icon)
-                            .font(.system(size: 26))
+                            .font(.title3)
                             .foregroundStyle(feature.iconColor)
-                            .frame(width: 36, height: 36)
+                            .frame(width: 28, height: 28)
 
-                        VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: 3) {
                             Text(LocalizedStringKey(feature.titleKey))
                                 .font(.headline)
 
@@ -80,24 +92,22 @@ public struct WhatsNewSheetView: View {
                     }
                 }
             }
-            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 8)
 
-            Spacer(minLength: 12)
+            Spacer(minLength: 8)
 
-            // Continue Button
             Button {
                 dismiss()
             } label: {
                 Text("Continue")
-                    .font(.headline)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .keyboardShortcut(.defaultAction)
         }
-        .padding(32)
-        .frame(width: 480, height: 500)
+        .padding(28)
+        .frame(width: 460, height: 470)
     }
 }

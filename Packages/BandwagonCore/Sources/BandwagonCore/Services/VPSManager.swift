@@ -2,12 +2,43 @@ import Foundation
 import Observation
 import BandwagonAPI
 
+/// VPS 操作类型（用于多语言结构化反馈）
+public enum VPSActionKind: String, Sendable, Equatable {
+    case start
+    case stop
+    case restart
+    case forceStop
+    case createSnapshot
+    case deleteSnapshot
+    case restoreSnapshot
+    case migration
+    case reinstallOS
+    case resetRootPassword
+    case setHostname
+    case setPTR
+    case addIPv6
+    case deleteIPv6
+}
+
+/// 结构化操作或加载反馈
+public struct VPSActionFeedback: Sendable, Equatable {
+    public let action: VPSActionKind?
+    public let isError: Bool
+    public let detail: String?
+
+    public init(action: VPSActionKind?, isError: Bool, detail: String? = nil) {
+        self.action = action
+        self.isError = isError
+        self.detail = detail
+    }
+}
+
 /// 管理单台 VPS 的实时状态与所有后端操作
 @Observable
 public final class VPSManager: @unchecked Sendable, Identifiable {
     public var id: UUID { account.id }
-    public let account: VPSAccount
-    public let client: BWGClient
+    public private(set) var account: VPSAccount
+    public private(set) var client: BWGClient
 
     // 数据缓存
     public var serviceInfo: BWGServiceInfo?
@@ -25,6 +56,7 @@ public final class VPSManager: @unchecked Sendable, Identifiable {
     public var isRefreshing: Bool = false
     public var isPerformingAction: Bool = false
     public var actionFeedbackMessage: String?
+    public var lastFeedback: VPSActionFeedback?
     public var lastUpdated: Date?
     public var errorMessage: String?
 
@@ -33,7 +65,43 @@ public final class VPSManager: @unchecked Sendable, Identifiable {
         self.client = BWGClient(veid: account.veid, apiKey: apiKey)
     }
 
+    /// 原位更新服务器名称、端口或 API Key，保留已加载的监控数据
+    public func updateAccount(_ account: VPSAccount, apiKey: String? = nil) {
+        self.account = account
+        if let apiKey {
+            let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedKey.isEmpty {
+                self.client = BWGClient(veid: account.veid, apiKey: trimmedKey)
+            }
+        }
+    }
+
+    /// 清空操作提示与错误反馈
+    public func clearFeedback() {
+        errorMessage = nil
+        actionFeedbackMessage = nil
+        lastFeedback = nil
+    }
+
+    /// 判断错误是否源于异步任务取消（服务器切换时不弹出错误提示）
+    public static func isCancellationError(_ error: Error) -> Bool {
+        if error is CancellationError {
+            return true
+        }
+        if let urlError = error as? URLError, urlError.code == .cancelled {
+            return true
+        }
+        if let bwgError = error as? BWGError, bwgError == .networkError("cancelled") {
+            return true
+        }
+        return false
+    }
+
     // MARK: - Computed Properties
+
+    public var hasLoadedLiveInfo: Bool {
+        liveInfo != nil
+    }
 
     public var isRunning: Bool {
         liveInfo?.isRunning ?? false
@@ -190,6 +258,9 @@ public final class VPSManager: @unchecked Sendable, Identifiable {
             isRefreshing = true
         }
         errorMessage = nil
+        if lastFeedback?.isError == true {
+            lastFeedback = nil
+        }
 
         do {
             async let serviceInfoTask = client.getServiceInfo()
@@ -200,7 +271,10 @@ public final class VPSManager: @unchecked Sendable, Identifiable {
             self.liveInfo = live
             self.lastUpdated = Date()
         } catch {
-            self.errorMessage = error.localizedDescription
+            if !Task.isCancelled && !Self.isCancellationError(error) {
+                self.errorMessage = error.localizedDescription
+                self.lastFeedback = VPSActionFeedback(action: nil, isError: true, detail: error.localizedDescription)
+            }
         }
 
         isLoading = false
@@ -225,7 +299,7 @@ public final class VPSManager: @unchecked Sendable, Identifiable {
             let res = try await client.listSnapshots()
             self.snapshots = res.snapshots ?? []
         } catch {
-            self.errorMessage = error.localizedDescription
+            recordLoadError(error)
         }
     }
 
@@ -234,8 +308,21 @@ public final class VPSManager: @unchecked Sendable, Identifiable {
         do {
             let res = try await client.getMigrationLocations()
             self.migrationLocations = res
+        } catch let error as BWGError {
+            if case .apiError(let code, let message) = error, code == 733102 {
+                // 部分套餐不支持迁移，交由界面展示不可迁移空状态
+                self.migrationLocations = BWGMigrationLocationsResponse(
+                    error: code,
+                    message: message,
+                    currentLocation: nil,
+                    locations: [],
+                    descriptions: nil
+                )
+                return
+            }
+            recordLoadError(error)
         } catch {
-            self.errorMessage = error.localizedDescription
+            recordLoadError(error)
         }
     }
 
@@ -245,7 +332,7 @@ public final class VPSManager: @unchecked Sendable, Identifiable {
             let res = try await client.getAvailableOS()
             self.availableOS = res
         } catch {
-            self.errorMessage = error.localizedDescription
+            recordLoadError(error)
         }
     }
 
@@ -255,7 +342,7 @@ public final class VPSManager: @unchecked Sendable, Identifiable {
             let res = try await client.getAuditLog()
             self.auditLogs = res.log ?? []
         } catch {
-            self.errorMessage = error.localizedDescription
+            recordLoadError(error)
         }
     }
 
@@ -265,7 +352,7 @@ public final class VPSManager: @unchecked Sendable, Identifiable {
             let res = try await client.getDiskIO()
             self.diskIO = res
         } catch {
-            self.errorMessage = error.localizedDescription
+            recordLoadError(error)
         }
     }
 
@@ -275,7 +362,7 @@ public final class VPSManager: @unchecked Sendable, Identifiable {
             let res = try await client.getRateLimitStatus()
             self.rateLimitStatus = res
         } catch {
-            self.errorMessage = error.localizedDescription
+            recordLoadError(error)
         }
     }
 
@@ -285,30 +372,43 @@ public final class VPSManager: @unchecked Sendable, Identifiable {
             let res = try await client.getSshKeys()
             self.sshKeys = res.keys ?? []
         } catch {
-            self.errorMessage = error.localizedDescription
+            recordLoadError(error)
         }
+    }
+
+    @MainActor
+    private func recordLoadError(_ error: Error) {
+        guard !Task.isCancelled && !Self.isCancellationError(error) else { return }
+        self.errorMessage = error.localizedDescription
+        self.lastFeedback = VPSActionFeedback(action: nil, isError: true, detail: error.localizedDescription)
     }
 
     // MARK: - Actions
 
     @MainActor
-    private func executeAction(name: String, _ block: () async throws -> BWGAPIResponse) async {
+    private func executeAction(
+        kind: VPSActionKind,
+        name: String,
+        _ block: () async throws -> BWGAPIResponse
+    ) async {
         isPerformingAction = true
-        errorMessage = nil
-        actionFeedbackMessage = nil
+        clearFeedback()
 
         do {
             let response = try await block()
             if response.isSuccess {
                 actionFeedbackMessage = "\(name) executed successfully."
+                lastFeedback = VPSActionFeedback(action: kind, isError: false, detail: nil)
                 // 稍后刷新状态
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 await refreshAll()
             } else {
                 errorMessage = response.message ?? "Action failed."
+                lastFeedback = VPSActionFeedback(action: kind, isError: true, detail: response.message)
             }
         } catch {
             errorMessage = error.localizedDescription
+            lastFeedback = VPSActionFeedback(action: kind, isError: true, detail: error.localizedDescription)
         }
 
         isPerformingAction = false
@@ -316,35 +416,35 @@ public final class VPSManager: @unchecked Sendable, Identifiable {
 
     @MainActor
     public func start() async {
-        await executeAction(name: "Start") {
+        await executeAction(kind: .start, name: "Start") {
             try await client.start()
         }
     }
 
     @MainActor
     public func stop() async {
-        await executeAction(name: "Stop") {
+        await executeAction(kind: .stop, name: "Stop") {
             try await client.stop()
         }
     }
 
     @MainActor
     public func restart() async {
-        await executeAction(name: "Restart") {
+        await executeAction(kind: .restart, name: "Restart") {
             try await client.restart()
         }
     }
 
     @MainActor
     public func forceStop() async {
-        await executeAction(name: "Force Stop") {
+        await executeAction(kind: .forceStop, name: "Force Stop") {
             try await client.kill()
         }
     }
 
     @MainActor
     public func createSnapshot(description: String? = nil) async {
-        await executeAction(name: "Create Snapshot") {
+        await executeAction(kind: .createSnapshot, name: "Create Snapshot") {
             try await client.createSnapshot(description: description)
         }
         await loadSnapshots()
@@ -352,7 +452,7 @@ public final class VPSManager: @unchecked Sendable, Identifiable {
 
     @MainActor
     public func deleteSnapshot(key: String) async {
-        await executeAction(name: "Delete Snapshot") {
+        await executeAction(kind: .deleteSnapshot, name: "Delete Snapshot") {
             try await client.deleteSnapshot(key: key)
         }
         await loadSnapshots()
@@ -360,56 +460,56 @@ public final class VPSManager: @unchecked Sendable, Identifiable {
 
     @MainActor
     public func restoreSnapshot(key: String) async {
-        await executeAction(name: "Restore Snapshot") {
+        await executeAction(kind: .restoreSnapshot, name: "Restore Snapshot") {
             try await client.restoreSnapshot(key: key)
         }
     }
 
     @MainActor
     public func startMigration(to location: String) async {
-        await executeAction(name: "Migration") {
+        await executeAction(kind: .migration, name: "Migration") {
             try await client.startMigration(location: location)
         }
     }
 
     @MainActor
     public func reinstallOS(to template: String) async {
-        await executeAction(name: "Reinstall OS") {
+        await executeAction(kind: .reinstallOS, name: "Reinstall OS") {
             try await client.reinstallOS(os: template)
         }
     }
 
     @MainActor
     public func resetRootPassword() async {
-        await executeAction(name: "Reset Root Password") {
+        await executeAction(kind: .resetRootPassword, name: "Reset Root Password") {
             try await client.resetRootPassword()
         }
     }
 
     @MainActor
     public func setHostname(_ newHostname: String) async {
-        await executeAction(name: "Set Hostname") {
+        await executeAction(kind: .setHostname, name: "Set Hostname") {
             try await client.setHostname(newHostname)
         }
     }
 
     @MainActor
     public func setPTR(ip: String, ptr: String) async {
-        await executeAction(name: "Set PTR") {
+        await executeAction(kind: .setPTR, name: "Set PTR") {
             try await client.setPTR(ip: ip, ptr: ptr)
         }
     }
 
     @MainActor
     public func addIPv6() async {
-        await executeAction(name: "Add IPv6") {
+        await executeAction(kind: .addIPv6, name: "Add IPv6") {
             try await client.addIPv6()
         }
     }
 
     @MainActor
     public func deleteIPv6(ip: String) async {
-        await executeAction(name: "Delete IPv6") {
+        await executeAction(kind: .deleteIPv6, name: "Delete IPv6") {
             try await client.deleteIPv6(ip: ip)
         }
     }
